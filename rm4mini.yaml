@@ -3,6 +3,7 @@ esphome:
   friendly_name: Broadlink RM4 Mini
   includes:
     - ir_tx.h
+    - sht30_i2c.h
   platformio_options:
     extra_scripts:
       - pre:patch_libretiny.py
@@ -78,6 +79,47 @@ remote_receiver:
 # To capture codes: watch ESPHome logs while pressing buttons on
 # any remote pointed at the RM4 Mini. Copy the raw/NEC/Pronto
 # output and use it in a lambda below.
+
+# --- Temperature/Humidity ---
+# Requires Broadlink's HTS2 sensor cable: there is NO sensor on the board. The
+# sensor sits in the USB cable and speaks I2C over the micro-USB data lines.
+# sht30_i2c.h auto-detects the GPIO pair on first read and logs it as:
+#   *** SENSOR FOUND: SHTC3 addr 0x70 on SDA=PA3 SCL=PA17 ***
+sensor:
+  - platform: template
+    name: "Temperature"
+    id: rm4_temperature
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: |-
+      float t, h;
+      if (sht30_read(&t, &h)) {
+        id(rm4_humidity).publish_state(h);
+        return t;
+      }
+      return {};
+  - platform: template
+    name: "Humidity"
+    id: rm4_humidity
+    unit_of_measurement: "%"
+    device_class: humidity
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+
+button:
+  # Forces a fresh pin scan. Useful if the sensor cable is swapped, or if the
+  # seeded pins are wrong for a different board revision.
+  - platform: template
+    name: "I2C Sensor Re-scan"
+    entity_category: diagnostic
+    on_press:
+      - lambda: |-
+          i2c_sda = i2c_scl = -1;
+          i2c_autodetect();
 
 # --- Example buttons ---
 # Uncomment and modify with your own captured codes:
