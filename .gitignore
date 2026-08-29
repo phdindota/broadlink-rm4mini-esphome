@@ -1,0 +1,11 @@
+# NOTE: this file must be named ".gitignore" (with the leading dot) to have any
+# effect. It previously shipped as "gitignore", which git ignores entirely --
+# meaning secrets.yaml, containing your WiFi password, was NOT excluded.
+secrets.yaml
+.esphome/
+__pycache__/
+*.pyc
+
+# Stock firmware dumps: a full flash image of a paired device can contain its
+# WiFi credentials, Broadlink cloud keys and per-device identifiers.
+*_stock.bin
