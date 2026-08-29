@@ -12,7 +12,8 @@ See also: [Broadlink RM4 Pro ESPHome](https://github.com/phdindota/broadlink-rm4
 - ✅ IR Transmit — custom PWM carrier via `ir_tx.h` (NEC, raw timing, Pronto hex)
 - ✅ Status LED
 - ✅ Physical button
-- ✅ OTA updates
+- ✅ Temperature/humidity — SHTC3 over bit-banged soft I2C (`sht30_i2c.h`)
+- ❌ OTA updates — **not supported by LibreTiny on the RTL8720CF** (see Known Limitations)
 - ✅ Home Assistant API integration
 
 ## Pin Map
@@ -22,11 +23,19 @@ Extracted from stock firmware boot log:
 | Function | Pin | Notes |
 |---|---|---|
 | IR TX (carrier) | PA4 | 38kHz PWM via `analogWrite()` |
-| IR RX (data) | PA18 | `remote_receiver` with LibreTiny patch |
+| IR RX (data) | PA18 | `remote_receiver`, **`inverted: true` required**, LibreTiny patch |
 | Status LED | PA7 | Inverted |
 | Keypad Button | PA19 | Inverted, pull-up |
 | Network Button | PA15 | Inverted, pull-up |
-| SHT30 (temp/humidity) | Soft I2C | Pins TBD — `th_support 1` in firmware |
+| I2C SDA (temp/humidity) | PA3 | Soft I2C — HTS2 sensor cable |
+| I2C SCL (temp/humidity) | PA17 | Soft I2C — HTS2 sensor cable |
+
+The temperature/humidity sensor is **not on the board** — it lives in Broadlink's
+HTS2 USB sensor cable and speaks I2C over the micro-USB data lines. On the unit
+tested it is an **SHTC3 at address 0x70**, not the SHT30 the stock firmware also
+supports (both `sht30` and `shtc3` appear as strings in the stock image). If your
+cable holds an SHT3x instead, it will answer at 0x44/0x45; `sht30_i2c.h` probes
+for both and falls back to scanning every unused pin pair if the seeded pins fail.
 
 ## Hardware
 
@@ -84,6 +93,11 @@ The included `patch_libretiny.py` will automatically patch LibreTiny during comp
 
 ### 5. Flash
 
+**Unplug for a full 5 seconds when power cycling.** A brief unplug leaves enough
+charge on the 3.3V rail that IOA0 is not sampled correctly as it rises, and
+ltchiptool then fails with `TimeoutError: Timeout while linking` even though the
+wiring is fine. If linking fails, this is the first thing to retry.
+
 With IOA0 still bridged to 3.3V, power cycle and flash:
 
 ```bash
@@ -96,11 +110,21 @@ Remove the IOA0 bridge, power cycle. The device should connect to WiFi and appea
 
 ### 7. Future updates
 
-All subsequent updates are OTA — no need to open the case again:
+**OTA does not work on this chip.** LibreTiny only defines `LT_HAS_OTA` for
+`realtek-ambz`, `beken-72xx` and `lightning-ln882h` — not for `realtek-ambz2`
+(RTL8720C). `Update::begin()` therefore fails immediately:
 
-```bash
-esphome upload rm4mini.yaml --device broadlink-rm4mini.local
 ```
+[E][ota.arduino_libretiny:032]: Begin error: 11     # UPDATE_ERROR_BAD_ARGUMENT
+ERROR Error binary size: Unknown error from ESP     # misleading: not a size problem
+```
+
+Every firmware change needs another UART flash, so **keep the UART pads
+accessible** — bring the wires out of the case, or leave the case openable.
+Repeat steps 2, 5 and 6: bridge IOA0 to 3.3V, power cycle, then write.
+
+Because each update is this costly, batch your changes: capture all your IR
+codes first, then flash the buttons in one go.
 
 ## ESPHome Dashboard Setup
 
@@ -175,7 +199,20 @@ button:
 
 ### Sending NEC Codes
 
-For devices using the NEC protocol, pass the address and command directly:
+`ir_send_nec()` handles **standard** NEC only: it derives the address complement
+itself (`addr`, `~addr`). Many remotes use **extended** NEC, where the two
+address bytes are independent — those need `ir_send_nec_ext(uint16_t address,
+uint8_t command)`, which takes the full 16-bit address:
+
+```yaml
+      - lambda: 'ir_send_nec_ext(0xBD02, 0x27);'   # 16-bit address, 8-bit command
+```
+
+To tell them apart, decode a capture: if the second address byte is not the
+bitwise complement of the first, it is extended NEC and `ir_send_nec()` cannot
+reproduce it. `ir_decode.py` in this repo reports which form a Pronto code uses.
+
+For devices using standard NEC, pass the address and command directly:
 
 ```yaml
 button:
@@ -230,7 +267,17 @@ ROM Version: v3.0
 
 - **IR TX** uses a custom PWM implementation (`ir_tx.h`) because ESPHome's `remote_transmitter` crashes the MCU
 - **UART logging** must be disabled (`baud_rate: 0`) to avoid interference with IR receiver interrupts
-- **SHT30 sensor** — stock firmware shows soft I2C temperature/humidity support, but the I2C pins haven't been mapped yet
+- **Temp/humidity sensor** — solved: SHTC3 @ 0x70 on SDA=PA3, SCL=PA17 (soft I2C, `sht30_i2c.h`). Requires the HTS2 sensor cable; there is no sensor on the board itself
+- **IR receiver polarity** — the PA18 pin needs `inverted: true`. The demodulator
+  idles HIGH and pulls LOW on a burst, so without it every captured frame is
+  polarity-inverted: raw waveforms begin with a 9ms *space* instead of a 9ms
+  *mark*. Consequences: ESPHome's NEC/Sony/etc. decoders never match (they
+  require the leader mark first, so only the Pronto dumper ever produces
+  output), and raw timings are the inverse of what a transmitter needs, so
+  captured codes cannot be replayed. Verified by decoding the same button both
+  ways: inverted, it yields address 0xBD02 command 0x27; uncorrected, nothing.
+- **OTA is impossible** — LibreTiny has no OTA implementation for `realtek-ambz2`, so every update is a UART reflash. Keep the UART pads reachable
+- **`gitignore` is misnamed** — the file ships without its leading dot, so `secrets.yaml` is **not** ignored and can be committed with your WiFi password. Rename it to `.gitignore`
 - **ESPHome dashboard** may show "unknown board" warnings (cosmetic only)
 - **Noise filtering** — `filter: 200us` is needed in `remote_receiver` to reject ambient IR noise
 
