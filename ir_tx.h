@@ -60,6 +60,40 @@ static void ir_send_nec(uint16_t address, uint16_t command) {
   analogWrite(IR_TX_PIN, 0);
 }
 
+// Send extended NEC (16-bit address, 8-bit command).
+//
+// ir_send_nec() above synthesises the address complement, which only matches
+// devices using standard NEC. Many remotes (e.g. a soundbar seen sending
+// address 0xBD02, command 0x26) use the extended form, where the two address
+// bytes are independent rather than complementary. Pass the full 16-bit
+// address here; only the command still carries a checksum byte.
+static void ir_send_nec_ext(uint16_t address, uint8_t command) {
+  analogWriteFrequency(38000);
+
+  uint32_t data = 0;
+  data |= (address & 0xFF);
+  data |= ((address >> 8) & 0xFF) << 8;
+  data |= ((uint32_t)command) << 16;
+  data |= ((uint32_t)(uint8_t)~command) << 24;
+
+  // AGC burst: 9ms on, 4.5ms off
+  analogWrite(IR_TX_PIN, 128);
+  delayMicroseconds(9000);
+  analogWrite(IR_TX_PIN, 0);
+  delayMicroseconds(4500);
+
+  for (int i = 0; i < 32; i++) {  // LSB first
+    analogWrite(IR_TX_PIN, 128);
+    delayMicroseconds(562);
+    analogWrite(IR_TX_PIN, 0);
+    delayMicroseconds((data & (1UL << i)) ? 1687 : 562);
+  }
+
+  analogWrite(IR_TX_PIN, 128);
+  delayMicroseconds(562);
+  analogWrite(IR_TX_PIN, 0);
+}
+
 // Send Pronto hex string
 static void ir_send_raw_pronto(const char* pronto_str) {
   uint16_t vals[256];
